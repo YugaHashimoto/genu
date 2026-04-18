@@ -69,6 +69,7 @@
     "flows": [],
     "agentBuilderEnabled": false,
     "createGenericAgentCoreRuntime": false,
+    "agentCoreCodeInterpreterEnabled": false,
     "agentCoreRegion": null,
     "agentCoreExternalRuntimes": [],
     "agentCoreGatewayArns": [],
