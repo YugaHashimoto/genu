@@ -273,6 +273,14 @@ export class Api extends Construct {
       props.useCaseBuilderTable.grantReadWriteData(apiHandler);
     }
 
+    // Grant read access to additional S3 buckets (e.g., Agent Core file bucket)
+    // This is required for generating presigned URLs
+    if (props.additionalS3Buckets) {
+      props.additionalS3Buckets.forEach((bucket) => {
+        bucket.grantRead(apiHandler);
+      });
+    }
+
     // Grant S3 access for Transcribe buckets
     if (props.audioBucket && apiHandler.role) {
       props.audioBucket.grantReadWrite(apiHandler);
