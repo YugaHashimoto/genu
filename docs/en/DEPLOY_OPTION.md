@@ -755,6 +755,8 @@ This is a use case for integrating with agents created in AgentCore. (Experiment
 Enabling `createGenericAgentCoreRuntime` will deploy the default AgentCore Runtime.
 By default, it is deployed to `modelRegion`, but you can override it by specifying `agentCoreRegion`.
 
+Setting `agentCoreCodeInterpreterEnabled` to `true` enables Code Interpreter in AgentCore Chat. This allows the agent to execute Python code and shell commands within a sandboxed environment. Note that the Code Interpreter sandbox is isolated from the host filesystem — files created in the sandbox are not accessible to MCP tools, and vice versa.
+
 The default agents available in AgentCore can use MCP servers defined in [generic/mcp.json](packages/cdk/lambda-python/generic-agent-core-runtime/mcp-configs/generic/mcp.json).
 
 The MCP servers defined by default are AWS-related MCP servers and MCP servers related to current time.
@@ -794,6 +796,7 @@ To enable the AgentCore use case, the `docker` command must be executable.
 const envs: Record<string, Partial<StackInput>> = {
   dev: {
     createGenericAgentCoreRuntime: true,
+    agentCoreCodeInterpreterEnabled: true,
     agentCoreRegion: 'us-west-2',
     agentCoreGatewayArns: [
       'arn:aws:bedrock-agentcore:us-west-2:<account>:gateway/<gateway-id>',
@@ -816,6 +819,7 @@ const envs: Record<string, Partial<StackInput>> = {
 {
   "context": {
     "createGenericAgentCoreRuntime": true,
+    "agentCoreCodeInterpreterEnabled": true,
     "agentCoreRegion": "us-west-2",
     "agentCoreGatewayArns": [
       "arn:aws:bedrock-agentcore:us-west-2:<account>:gateway/<gateway-id>"

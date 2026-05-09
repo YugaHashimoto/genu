@@ -51,6 +51,7 @@ class ToolManager:
 
     def __init__(self):
         self.mcp_tools = None
+        self.mcp_instructions: list[str] = []
         self.session_id = None
         self.trace_id = None
 
@@ -89,6 +90,13 @@ class ToolManager:
 
             # Flatten the tools
             self.mcp_tools = sum([c.list_tools_sync() for c in mcp_clients], [])
+
+            # Collect server instructions from MCP servers
+            for client in mcp_clients:
+                if hasattr(client, "server_instructions") and client.server_instructions:
+                    logger.info(f"Collected server instructions ({len(client.server_instructions)} chars)")
+                    self.mcp_instructions.append(client.server_instructions)
+
             logger.info(f"Loaded {len(self.mcp_tools)} MCP tools")
             return self.mcp_tools
 
@@ -131,6 +139,13 @@ class ToolManager:
 
             # Flatten the tools
             dynamic_tools = sum([c.list_tools_sync() for c in mcp_clients], [])
+
+            # Collect server instructions from dynamically loaded MCP servers
+            for client in mcp_clients:
+                if hasattr(client, "server_instructions") and client.server_instructions:
+                    logger.info(f"Collected server instructions ({len(client.server_instructions)} chars)")
+                    self.mcp_instructions.append(client.server_instructions)
+
             logger.info(f"Loaded {len(dynamic_tools)} MCP tools from {len(mcp_clients)} servers")
             return dynamic_tools
 
@@ -176,6 +191,123 @@ class ToolManager:
 
         return upload_file_to_s3_and_retrieve_s3_url
 
+    def get_file_write_tool(self):
+        """Get the file write tool scoped to WORKSPACE_DIR"""
+
+        @tool
+        def write_file(filepath: str, content: str, mode: str = "create", old_str: str = "", new_str: str = "") -> str:
+            """Write, append, or edit a file under /tmp/ws.
+
+            Args:
+                filepath: Path to the file (must be under /tmp/ws).
+                content: Text content to write (for create/append modes).
+                mode: "create" to create/overwrite, "append" to append, "str_replace" to replace text.
+                old_str: Text to find (required for str_replace mode). Must match exactly once.
+                new_str: Replacement text (for str_replace mode). Empty string to delete.
+            """
+            filepath = os.path.normpath(filepath)
+            if not filepath.startswith(WORKSPACE_DIR):
+                raise ValueError(f"Path must be under {WORKSPACE_DIR}. Got: {filepath}")
+            os.makedirs(os.path.dirname(filepath), exist_ok=True)
+
+            if mode == "str_replace":
+                if not old_str:
+                    raise ValueError("old_str is required for str_replace mode")
+                with open(filepath, encoding="utf-8") as f:
+                    text = f.read()
+                count = text.count(old_str)
+                if count == 0:
+                    raise ValueError(f"old_str not found in {filepath}")
+                if count > 1:
+                    raise ValueError(f"old_str found {count} times in {filepath}. Must be unique.")
+                text = text.replace(old_str, new_str, 1)
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(text)
+                return f"Replaced in {filepath}"
+            else:
+                flag = "a" if mode == "append" else "w"
+                with open(filepath, flag, encoding="utf-8") as f:
+                    f.write(content)
+                return f"Wrote {len(content)} chars to {filepath} (mode={mode})"
+
+        return write_file
+
+    def get_concat_files_tool(self):
+        """Get the file concatenation tool scoped to WORKSPACE_DIR"""
+
+        @tool
+        def concat_files(source_paths: list[str], destination: str) -> str:
+            """Concatenate multiple files into one. All paths must be under /tmp/ws.
+
+            Args:
+                source_paths: List of file paths to concatenate in order.
+                destination: Output file path.
+            """
+            for p in source_paths + [destination]:
+                normed = os.path.normpath(p)
+                if not normed.startswith(WORKSPACE_DIR):
+                    raise ValueError(f"Path must be under {WORKSPACE_DIR}. Got: {p}")
+            with open(os.path.normpath(destination), "w", encoding="utf-8") as out:
+                for p in source_paths:
+                    with open(os.path.normpath(p), encoding="utf-8") as f:
+                        out.write(f.read())
+            return f"Concatenated {len(source_paths)} files into {destination}"
+
+        return concat_files
+
+    def get_web_fetch_tool(self):
+        """Get the web fetch tool"""
+
+        @tool
+        def web_fetch(url: str, max_chars: int = 50000) -> str:
+            """Fetch text content from a URL. Useful for reading web pages, documentation, or API responses.
+
+            Args:
+                url: The URL to fetch.
+                max_chars: Maximum characters to return (default 50000).
+            """
+            import urllib.request
+
+            req = urllib.request.Request(url, headers={"User-Agent": "GenU-AgentCore/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                content_type = resp.headers.get("Content-Type", "")
+                raw = resp.read().decode("utf-8", errors="replace")
+
+            # Strip HTML tags for readability if HTML
+            if "html" in content_type:
+                from html.parser import HTMLParser
+
+                class _TextExtractor(HTMLParser):
+                    def __init__(self):
+                        super().__init__()
+                        self._parts: list[str] = []
+                        self._skip = False
+
+                    def handle_starttag(self, tag, attrs):
+                        if tag in ("script", "style"):
+                            self._skip = True
+
+                    def handle_endtag(self, tag):
+                        if tag in ("script", "style"):
+                            self._skip = False
+
+                    def handle_data(self, data):
+                        if not self._skip:
+                            self._parts.append(data)
+
+                extractor = _TextExtractor()
+                extractor.feed(raw)
+                raw = " ".join(extractor._parts)
+                import re
+
+                raw = re.sub(r"\s+", " ", raw).strip()
+
+            if len(raw) > max_chars:
+                raw = raw[:max_chars] + f"\n\n[Truncated at {max_chars} chars]"
+            return raw
+
+        return web_fetch
+
     def get_code_interpreter_tool(self) -> list[Any]:
         """Get code interpreter tool if available"""
         code_interpreter_tools = []
@@ -191,6 +323,20 @@ class ToolManager:
                 logger.warning(f"Failed to initialize AgentCoreCodeInterpreter: {e}")
 
         return code_interpreter_tools
+
+    def get_mcp_instructions(self) -> str:
+        """Return collected MCP Server Instructions as a single string.
+
+        Server Instructions are provided by MCP servers during initialization
+        to guide the LLM on how to use their tools effectively.
+        See: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+
+        Returns:
+            Combined instructions from all connected MCP servers, or empty string if none.
+        """
+        if not self.mcp_instructions:
+            return ""
+        return "\n\n---\n\n".join(inst.strip() for inst in self.mcp_instructions)
 
     def get_tools_with_options(self, code_execution_enabled: bool = False, mcp_servers=None) -> list[Any]:
         """
@@ -233,7 +379,13 @@ class ToolManager:
 
         # Add built-in tools (always included)
         upload_tool = self.get_upload_tool()
+        file_write_tool = self.get_file_write_tool()
+        concat_tool = self.get_concat_files_tool()
+        web_fetch_tool = self.get_web_fetch_tool()
         all_tools.append(upload_tool)
+        all_tools.append(file_write_tool)
+        all_tools.append(concat_tool)
+        all_tools.append(web_fetch_tool)
 
         # Add code interpreter tools if enabled
         code_interpreter_tools = []
@@ -242,6 +394,6 @@ class ToolManager:
             all_tools.extend(code_interpreter_tools)
 
         # Log final tool count
-        logger.info(f"Total tools loaded: {len(all_tools)} (MCP: {len(mcp_tools)}, Built-in: 1, Code Interpreter: {len(code_interpreter_tools)} - {'enabled' if code_execution_enabled else 'disabled'})")
+        logger.info(f"Total tools loaded: {len(all_tools)} (MCP: {len(mcp_tools)}, Built-in: 4, Code Interpreter: {len(code_interpreter_tools)} - {'enabled' if code_execution_enabled else 'disabled'})")
 
         return all_tools
